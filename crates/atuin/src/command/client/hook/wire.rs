@@ -72,6 +72,21 @@ pub struct WireHookEvent {
     /// `tool_response` is only the output).
     #[serde(default)]
     pub transcript_path: Option<PathBuf>,
+    /// How a session started. Present on `SessionStart`; absent elsewhere.
+    #[serde(default)]
+    pub source: Option<WireStartSource>,
+}
+
+/// How a session started, as Claude Code and Codex name it in `SessionStart`'s `source`.
+/// Unrecognized values map to [`WireStartSource::Other`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WireStartSource {
+    /// An earlier session was resumed, for example with `claude --resume` or `codex resume`.
+    Resume,
+    /// A new session, a session started over, or a session compacted.
+    #[serde(other)]
+    Other,
 }
 
 /// The lifecycle stage an event represents.

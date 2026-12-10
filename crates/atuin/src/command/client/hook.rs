@@ -150,8 +150,19 @@ async fn handle(agent_name: &str, settings: &Arc<Settings>) -> Result<()> {
                 let _ = history::cancel_history_entry(settings, history_id).await;
             }
         }
-        Some(HookEvent::SessionStart { session_id, cwd }) => {
-            session_started(settings, author, session_id, &cwd).await;
+        Some(HookEvent::SessionStart {
+            session_id,
+            cwd,
+            resumed,
+        }) => {
+            // The note's lookups make a large future, so it is boxed to keep every hook's future
+            // small.
+            let note = Box::pin(async {
+                if resumed {
+                    tell_resumed(settings, author, &session_id, &cwd).await;
+                }
+            });
+            tokio::join!(note, session_started(settings, author, session_id.clone(), &cwd));
         }
         None => {}
     }
@@ -180,6 +191,34 @@ async fn session_started(settings: &Settings, author: &str, id: String, dir: &Pa
 /// Without a daemon, nothing hears of a session until its first message.
 #[cfg(not(feature = "daemon"))]
 async fn session_started(_settings: &Settings, _author: &str, _id: String, _dir: &Path) {}
+
+/// Tell `author`'s agent where its resumed session `id` has moved since it last ran, when it has
+/// moved. The agent reads the note as `SessionStart` context, which its model reads and its user
+/// doesn't see. Claude Code and Codex read that context from [`resume_output`] on stdout, so only
+/// their agents get the note. The note is never worth failing the agent's start for.
+async fn tell_resumed(settings: &Settings, author: &str, id: &str, dir: &Path) {
+    use std::io::Write as _;
+
+    let Ok(harness) = AnyHarness::from_name(author) else {
+        return;
+    };
+    if !matches!(harness, AnyHarness::ClaudeCode(_) | AnyHarness::Codex(_)) {
+        return;
+    }
+    let Some(note) = atuin_ai::resume_note::for_resume(settings, harness, id, dir).await else {
+        return;
+    };
+    if let Err(err) = writeln!(std::io::stdout().lock(), "{}", resume_output(&note)) {
+        tracing::warn!(?err, "couldn't give the agent the resume note");
+    }
+}
+
+/// The `SessionStart` hook output that gives an agent `note` as context.
+fn resume_output(note: &str) -> serde_json::Value {
+    serde_json::json!({
+        "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": note},
+    })
+}
 
 #[cfg(test)]
 mod tests {
@@ -233,6 +272,20 @@ mod tests {
         assert_eq!(
             resolve_hook_author_with(harness_name, inside_grok, grok_hook_installed),
             expected
+        );
+    }
+
+    /// The shape Claude Code and Codex read `SessionStart` context from.
+    #[rstest]
+    fn the_resume_note_is_session_start_context() {
+        assert_eq!(
+            resume_output("moved"),
+            serde_json::json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "SessionStart",
+                    "additionalContext": "moved",
+                },
+            }),
         );
     }
 
